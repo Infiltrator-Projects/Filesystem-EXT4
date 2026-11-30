@@ -10,7 +10,7 @@ Block groups, inode and extent trees, feature flags and metadata checksums deter
 
 ## 3. Common V2 implementation and capabilities
 
-Hosted and embedded freestanding V2 reader supports stat, list and read, with multiple hosted mount sessions. METADATA.GET_MODE reports mode and UID/GID. The native formatter requires a unique volume identity before writes. The canonical entry point is `infiltrator_filesystem_api_v2`. Consumers must negotiate the actual profile and operation masks and use bounded, partition-relative host I/O. A source-level callback does not by itself establish that every format variant or host profile is qualified.
+Hosted and freestanding CORE supports probe, mount/unmount, stat, list and read; VOLUME query/label and METADATA mode/UID/GID are exposed. The hosted descriptor additionally exposes native format, allocation map and DEFRAG extent map; no namespace write, relocation execution or repair is advertised. Native formatting requires a unique volume identity before writes. The canonical entry point is `infiltrator_filesystem_api_v2`. Consumers must negotiate the actual profile and operation masks and use bounded, partition-relative host I/O. A source-level callback does not by itself establish that every format variant or host profile is qualified.
 
 ## 4. Integrity, mutation, allocation and recovery
 
@@ -26,7 +26,7 @@ The target installation is `/System/Filesystems/EXT4.so` and `/System/Resources/
 
 ## 7. Technical references and provenance
 
-- [Provider implementation](module/ext_v2_probe.c)
+- [Production provider implementation](module/firmware/ext4.c)
 - [Native design](native/filesystems/ext4/DESIGN.md)
 - [Migration and source history](MIGRATION_STATUS.md)
 - [Original-format reference source](docs/EXT4.pdfstreams) and [PDF](docs/EXT4.pdf)
