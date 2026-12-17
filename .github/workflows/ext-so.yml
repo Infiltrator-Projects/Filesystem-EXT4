@@ -9,15 +9,17 @@ jobs:
   ext-so:
     runs-on: [self-hosted, Linux, X64, linux-native]
     steps:
-      - name: Prepare isolated Ubuntu build environment
+      - uses: actions/checkout@v4
+      - name: Verify native build prerequisites
         shell: bash
         run: |
           set -euo pipefail
-          export DEBIAN_FRONTEND=noninteractive
-          apt-get update
-          apt-get install -y ca-certificates sudo git curl jq gh unzip zip xz-utils build-essential
-      - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y libssl-dev libsqlite3-dev cmake e2fsprogs
+          missing=()
+          for p in libssl-dev libsqlite3-dev cmake e2fsprogs; do
+            status=$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null || true)
+            [[ "$status" == 'install ok installed' ]] || missing+=("$p")
+          done
+          if ((${#missing[@]})); then printf '::error::Missing native prerequisites: %s\n' "${missing[*]}" >&2; exit 1; fi
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
       - run: cmake --build build --parallel 2
       - run: ctest --test-dir build --output-on-failure
@@ -42,9 +44,4 @@ jobs:
           test "$(head -c 5 "$stage/System/Resources/Documentation/Filesystem-EXT4.pdf")" = '%PDF-'
           test ! -e "$stage/System/Filesystems/EXT2.so"
           test ! -e "$stage/System/Filesystems/EXT3.so"
-    container:
-      image: ubuntu:24.04
-    defaults:
-      run:
-        shell: bash
     if: ${{ ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository) }}
