@@ -16,14 +16,14 @@ jobs:
           set -euo pipefail
           sudo install -d -m 1777 /Temporary
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential binutils cmake git pkg-config jq libssl-dev libsqlite3-dev dpkg-dev e2fsprogs
+          sudo apt-get install -y --no-install-recommends build-essential binutils cmake git pkg-config libssl-dev libsqlite3-dev dpkg-dev e2fsprogs
       - uses: actions/checkout@v4
       - name: Build tools and pinned Common dependencies
         shell: bash
         run: |
           set -euo pipefail
           missing=()
-          for p in build-essential binutils cmake git pkg-config jq libssl-dev libsqlite3-dev dpkg-dev e2fsprogs; do
+          for p in build-essential binutils cmake git pkg-config libssl-dev libsqlite3-dev dpkg-dev e2fsprogs; do
             status=$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null || true)
             [[ "$status" == 'install ok installed' ]] || missing+=("$p")
           done
