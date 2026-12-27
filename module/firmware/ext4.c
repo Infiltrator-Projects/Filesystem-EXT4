@@ -42,6 +42,10 @@ typedef struct {
     uint16_t inode_bytes, desc_bytes;
     bool wide, checksum, filetype;
     char label[17];
+#if defined(IFS_EXT4_HOSTED_BUILD)
+    struct ExtPlan *plan;
+    int fault;
+#endif
 } Volume;
 
 typedef struct {
@@ -625,6 +629,10 @@ static int guarded_probe(const IfsFsHostRuntimeV2 *host, uint32_t *variant)
 }
 
 
+#if defined(IFS_EXT4_HOSTED_BUILD)
+static int ext_validate(Volume *v);
+static void ext_release(Volume *v);
+#endif
 static int mount(const IfsFsHostRuntimeV2 *host, void **handle,
                  IfsFsVolumeInfoV2 *info)
 {
@@ -633,8 +641,15 @@ static int mount(const IfsFsHostRuntimeV2 *host, void **handle,
     *handle = NULL;
     if (!ifs_fs_host_v2_valid(host))
         return IFS_FS_INVALID;
+#if defined(IFS_EXT4_HOSTED_BUILD)
+    const int writing=!(host->capabilities & IFS_FS_HOST_READ_ONLY);
+    for(unsigned i=0;i<MAX_MOUNTS;++i)
+        if(mounts[i].cookie && (writing || !(mounts[i].host.capabilities & IFS_FS_HOST_READ_ONLY)))
+            return IFS_FS_BUSY;
+#else
     if (!(host->capabilities & IFS_FS_HOST_READ_ONLY))
         return IFS_FS_ACCESS;
+#endif
     if (generation == UINTPTR_MAX)
         return IFS_FS_BUSY;
     MountSlot *slot = NULL;
@@ -666,6 +681,14 @@ static int mount(const IfsFsHostRuntimeV2 *host, void **handle,
         slot->volume.host = NULL;
         return rc != IFS_FS_OK ? rc : IFS_FS_CORRUPT;
     }
+#if defined(IFS_EXT4_HOSTED_BUILD)
+    slot->volume.plan=NULL;
+    slot->volume.fault=0;
+    if(writing && (rc=ext_validate(&slot->volume))) {
+        slot->volume.host=NULL;
+        return rc;
+    }
+#endif
     uintptr_t cookie;
     do {
         if (generation == UINTPTR_MAX) {
@@ -694,9 +717,14 @@ static int unmount(void *handle)
     if (!token) return IFS_FS_INVALID;
     for (unsigned i = 0; i < MAX_MOUNTS; ++i)
         if (mounts[i].cookie == token) {
+            int rc=IFS_FS_OK;
+#if defined(IFS_EXT4_HOSTED_BUILD)
+            ext_release(&mounts[i].volume);
+            if(mounts[i].volume.fault)rc=IFS_FS_IO_ERROR;
+#endif
             mounts[i].cookie = 0;
             mounts[i].volume.host = NULL;
-            return IFS_FS_OK;
+            return rc;
         }
     return IFS_FS_INVALID;
 }
@@ -859,7 +887,7 @@ static int guarded_map_file(void *handle,const char *path,uint64_t first,
  * table outside that group's own allocation range. */
 static int allocation_metadata_range(const Volume *v,const uint8_t *bitmap,
                                      uint64_t base,uint32_t span,
-                                     uint64_t first,uint64_t count)
+                                     uint64_t first,uint64_t count,uint8_t *fixed)
 {
     if(!count || first<v->first || first>=v->blocks || count>v->blocks-first)
         return IFS_FS_CORRUPT;
@@ -868,11 +896,12 @@ static int allocation_metadata_range(const Volume *v,const uint8_t *bitmap,
     for(;at<end;++at) {
         const uint32_t bit=(uint32_t)(at-base);
         if(!(bitmap[bit/8u]&(1u<<(bit%8u))))return IFS_FS_CORRUPT;
+        fixed[bit/8u]|=(uint8_t)(1u<<(bit%8u));
     }
     return IFS_FS_OK;
 }
 static int allocation_metadata(const Volume *v,uint32_t group,uint64_t base,
-                               uint32_t span,const uint8_t *bitmap)
+                               uint32_t span,const uint8_t *bitmap,uint8_t *fixed)
 {
     const uint32_t unit=v->info.block_bytes;
     const uint64_t tables=((uint64_t)v->inodes_per_group*v->inode_bytes+
@@ -885,7 +914,7 @@ static int allocation_metadata(const Volume *v,uint32_t group,uint64_t base,
             (v->ro_compat&IFS_EXT4_FEATURE_RO_COMPAT_SPARSE_SUPER)!=0u,
             (v->compat&0x200u)!=0u,v->backup_groups[0],v->backup_groups[1],group)) {
         rc=allocation_metadata_range(v,bitmap,base,span,base,
-                                     1u+descriptors+v->reserved_gdt);
+                                     1u+descriptors+v->reserved_gdt,fixed);
         if(rc!=IFS_FS_OK)return rc;
     }
     const bool flex=(v->incompat&IFS_EXT4_FEATURE_INCOMPAT_FLEX_BG)!=0u;
@@ -915,14 +944,21 @@ static int allocation_metadata(const Volume *v,uint32_t group,uint64_t base,
         if(!flex && (bb<base || bb-base>=span || ib<base || ib-base>=span ||
                      it<base || it-base>=span || tables>span-(it-base)))
             return IFS_FS_CORRUPT;
-        rc=allocation_metadata_range(v,bitmap,base,span,bb,1u);
+        rc=allocation_metadata_range(v,bitmap,base,span,bb,1u,fixed);
         if(rc!=IFS_FS_OK)return rc;
-        rc=allocation_metadata_range(v,bitmap,base,span,ib,1u);
+        rc=allocation_metadata_range(v,bitmap,base,span,ib,1u,fixed);
         if(rc!=IFS_FS_OK)return rc;
-        rc=allocation_metadata_range(v,bitmap,base,span,it,tables);
+        rc=allocation_metadata_range(v,bitmap,base,span,it,tables,fixed);
         if(rc!=IFS_FS_OK)return rc;
     }
     return IFS_FS_OK;
+}
+
+static uint32_t allocation_state(const uint8_t *bitmap,const uint8_t *fixed,uint32_t bit)
+{
+    const uint8_t mask=(uint8_t)(1u<<(bit%8u));
+    if(fixed[bit/8u]&mask)return IFS_FS_SPACE_RESERVED;
+    return bitmap[bit/8u]&mask?IFS_FS_SPACE_ALLOCATED:IFS_FS_SPACE_FREE;
 }
 
 /* Allocation is a separate physical address space from file extent maps.
@@ -985,18 +1021,22 @@ static int map_allocation(void *handle,uint64_t first,IfsFsAllocationRangeV2 *ou
     for(uint32_t i=0;i<span;++i)
         if(!(bitmap[i/8u]&(1u<<(i%8u))))++free_blocks;
     if(free_blocks!=expected_free)return IFS_FS_CORRUPT;
-    rc=allocation_metadata(v,group,base,span,bitmap);
+    /* Reuse the consumed descriptor buffer for the verified metadata
+     * overlay. This keeps stack use bounded even on the firmware path. */
+    uint8_t *fixed=desc;
+    for(uint32_t i=0;i<bpg/8u;++i)fixed[i]=0u;
+    rc=allocation_metadata(v,group,base,span,bitmap,fixed);
     if(rc!=IFS_FS_OK)return rc;
     uint32_t count=0;
     uint64_t cursor=first;
     while(cursor<group_end && count<capacity){
         uint32_t bit=(uint32_t)(cursor/unit-base);
-        bool used=(bitmap[bit/8u]&(1u<<(bit%8u)))!=0u;
+        uint32_t state=allocation_state(bitmap,fixed,bit);
         uint32_t next=bit+1u;
-        while(next<span && ((bitmap[next/8u]&(1u<<(next%8u)))!=0u)==used)++next;
+        while(next<span && allocation_state(bitmap,fixed,next)==state)++next;
         const uint64_t limit=(base+next)*unit;
         out[count++]=(IfsFsAllocationRangeV2){cursor,limit-cursor,
-            used?IFS_FS_SPACE_ALLOCATED:IFS_FS_SPACE_FREE,0u};
+            state,0u};
         cursor=limit;
     }
     *written=count;return IFS_FS_OK;
@@ -1014,19 +1054,7 @@ static const IfsFsAllocationOpsV2 allocation_ops={
              IFS_FS_ALLOCATION_MAP},
     .map=guarded_map_allocation
 };
-static const IfsFsDefragOpsV2 defrag_ops={
-    .header={IFS_FS_GROUP_ABI_V2,sizeof(defrag_ops),IFS_FS_GROUP_DEFRAG,0u,
-             IFS_FS_DEFRAG_MAP},
-    .map=guarded_map_file
-};
 #endif
-static const IfsFsCoreOpsV2 core = {
-    .header = {IFS_FS_GROUP_ABI_V2, sizeof(core), IFS_FS_GROUP_CORE, 0,
-               IFS_FS_CORE_PROBE | IFS_FS_CORE_MOUNT | IFS_FS_CORE_STAT |
-               IFS_FS_CORE_LIST | IFS_FS_CORE_READ},
-    .probe = guarded_probe, .mount = guarded_mount, .unmount = guarded_unmount, .stat = guarded_stat_path,
-    .directory_entry = guarded_list, .read = guarded_read_file
-};
 
 static int metadata_get(void *handle, const char *path,
                         IfsFsMetadataV2 *metadata)
@@ -1270,16 +1298,65 @@ static int guarded_format_ext4(const IfsFsHostRuntimeV2 *h,uint32_t variant,
 
 #endif /* hosted format */
 
+#if defined(IFS_EXT4_HOSTED_BUILD)
+/* Discovery describes only geometry accepted by the hosted formatter.
+ * The formatter still validates group alignment and the exclusive lease. */
+static int default_format_profile(IfsFsFormatProfileV2 *profile)
+{
+    if(!profile || profile->structure_bytes<sizeof(*profile))return IFS_FS_INVALID;
+    *profile=(IfsFsFormatProfileV2){
+        .structure_bytes=sizeof(*profile),
+        .flags=IFS_FS_FORMAT_ACCEPTS_LABEL|IFS_FS_FORMAT_REQUIRE_CHECK,
+        .format_variant=4u,.probe_variant=4u,
+        .exact_block_bytes=FMT_BLOCK,.layout=IFS_FS_LAYOUT_MULTI_EXTENT,
+        .minimum_bytes=UINT64_C(4096)*FMT_BLOCK,
+        .recommended_bytes=UINT64_C(1024)*1024u*1024u,
+        .maximum_bytes=UINT64_C(128)*FMT_BPG*FMT_BLOCK
+    };
+    return IFS_FS_OK;
+}
+static const IfsFsFormatProfileOpsV2 format_profile_group={
+    .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsFormatProfileOpsV2),
+             IFS_FS_GROUP_FORMAT_PROFILE,0u,IFS_FS_FORMAT_PROFILE_DEFAULT},
+    .get_default=default_format_profile
+};
+#endif
+
+#if defined(IFS_EXT4_HOSTED_BUILD)
+#include "ext4_offline.h"
+static const IfsFsDefragOpsV2 defrag_ops={
+    .header={IFS_FS_GROUP_ABI_V2,sizeof(defrag_ops),IFS_FS_GROUP_DEFRAG,0u,
+             IFS_FS_DEFRAG_MAP|IFS_FS_DEFRAG_PLAN|IFS_FS_DEFRAG_EXECUTE|
+             IFS_FS_DEFRAG_VERIFY},
+    .map=guarded_map_file,.plan=ext_plan,.execute=ext_execute,
+    .verify=ext_verify,.release_plan=ext_release_plan
+};
+#endif
+static const IfsFsCoreOpsV2 core = {
+    .header = {IFS_FS_GROUP_ABI_V2, sizeof(core), IFS_FS_GROUP_CORE, 0,
+               IFS_FS_CORE_PROBE | IFS_FS_CORE_MOUNT | IFS_FS_CORE_STAT |
+               IFS_FS_CORE_LIST | IFS_FS_CORE_READ
+#if defined(IFS_EXT4_HOSTED_BUILD)
+               | IFS_FS_CORE_WRITE | IFS_FS_CORE_CREATE
+#endif
+    },
+    .probe = guarded_probe, .mount = guarded_mount, .unmount = guarded_unmount, .stat = guarded_stat_path,
+    .directory_entry = guarded_list, .read = guarded_read_file
+#if defined(IFS_EXT4_HOSTED_BUILD)
+    , .write=ext_write, .create=ext_create
+#endif
+};
+
 static const IfsFsVolumeOpsV2 ops = {
     .header = {IFS_FS_GROUP_ABI_V2, sizeof(ops), IFS_FS_GROUP_VOLUME, 0,
                IFS_FS_VOLUME_QUERY | IFS_FS_VOLUME_LABEL_GET
 #if defined(IFS_EXT4_HOSTED_BUILD)
-               | IFS_FS_VOLUME_FORMAT
+               | IFS_FS_VOLUME_FORMAT | IFS_FS_VOLUME_CHECK
 #endif
     },
     .query = guarded_query_volume, .label = guarded_label
 #if defined(IFS_EXT4_HOSTED_BUILD)
-    , .format = guarded_format_ext4
+    , .format = guarded_format_ext4, .check=ext_check
 #endif
 };
 
@@ -1294,6 +1371,7 @@ static const IfsFsGroupHeaderV2 *query(uint32_t group, uint32_t lo, uint32_t hi)
     if (group == IFS_FS_GROUP_METADATA)
         return &metadata_ops.header;
 #if defined(IFS_EXT4_HOSTED_BUILD)
+    if (group == IFS_FS_GROUP_FORMAT_PROFILE) return &format_profile_group.header;
     if(group==IFS_FS_GROUP_DEFRAG)return &defrag_ops.header;
     if(group==IFS_FS_GROUP_ALLOCATION)return &allocation_ops.header;
 #endif
@@ -1316,7 +1394,8 @@ const IfsFsModuleApiV2 *infiltrator_filesystem_api_v2(void)
                       IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME) |
                       IFS_FS_GROUP_BIT(IFS_FS_GROUP_METADATA)
 #if defined(IFS_EXT4_HOSTED_BUILD)
-                      |IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG)
+                      |IFS_FS_GROUP_BIT(IFS_FS_GROUP_FORMAT_PROFILE)
+                      | IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG)
                       |IFS_FS_GROUP_BIT(IFS_FS_GROUP_ALLOCATION)
 #endif
                       ,

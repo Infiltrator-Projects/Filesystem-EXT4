@@ -94,8 +94,9 @@ int main(int argc,char **argv)
     const IfsFsMetadataOpsV2 *metadata =
         (const void *)ifs_fs_group_v2(api, IFS_FS_GROUP_METADATA);
     const IfsFsDefragOpsV2 *defrag=(const void *)ifs_fs_group_v2(api,IFS_FS_GROUP_DEFRAG);
-    CHECK(firmware_library?!defrag:(defrag && defrag->header.capabilities==IFS_FS_DEFRAG_MAP &&
-          defrag->map && !defrag->plan && !defrag->execute));
+    CHECK(firmware_library?!defrag:(defrag && defrag->header.capabilities==(IFS_FS_DEFRAG_MAP|
+          IFS_FS_DEFRAG_PLAN|IFS_FS_DEFRAG_EXECUTE|IFS_FS_DEFRAG_VERIFY) &&
+          defrag->map && defrag->plan && defrag->execute && defrag->verify && defrag->release_plan));
     CHECK(core && volume && core->stat && core->directory_entry && core->read);
     CHECK(metadata && metadata->get &&
           metadata->header.capabilities == IFS_FS_META_GET_MODE);

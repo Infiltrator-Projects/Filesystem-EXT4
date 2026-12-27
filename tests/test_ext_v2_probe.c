@@ -27,10 +27,10 @@ int main(void)
     const IfsFsCoreOpsV2 *core=(const void *)ifs_fs_group_v2(api,IFS_FS_GROUP_CORE);
     const IfsFsVolumeOpsV2 *vol=(const void *)ifs_fs_group_v2(api,IFS_FS_GROUP_VOLUME);
     CHECK(core && core->probe && core->mount && core->unmount &&
-          core->stat && core->directory_entry && core->read && !core->write);
+          core->stat && core->directory_entry && core->read && core->write && core->create);
     CHECK(core->header.capabilities==
           (IFS_FS_CORE_PROBE|IFS_FS_CORE_MOUNT|IFS_FS_CORE_STAT|
-           IFS_FS_CORE_LIST|IFS_FS_CORE_READ));
+           IFS_FS_CORE_LIST|IFS_FS_CORE_READ|IFS_FS_CORE_WRITE|IFS_FS_CORE_CREATE));
     CHECK(vol && vol->query && vol->label);
     IfsFsHostRuntimeV2 host={0};
     host.abi_version=IFS_FS_HOST_ABI_V2;

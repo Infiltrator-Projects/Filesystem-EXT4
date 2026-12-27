@@ -10,3 +10,6 @@ trap 'rm -rf "$work"' EXIT HUP INT TERM
 "$checker" -f -n "$work/single.img"
 "$testbin" "$work/multiple.img" 140 4096
 "$checker" -f -n "$work/multiple.img"
+for sector in 512 4096; do
+    IFS_TEST_INTERRUPT=1 "$testbin" "$work/$sector-fault.img" 64 "$sector"
+done
