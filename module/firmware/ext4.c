@@ -1386,7 +1386,7 @@ const IfsFsModuleApiV2 *infiltrator_filesystem_api_v2(void)
         .format_id = "ext4",
         .runtime_profiles =
 #if defined(IFS_EXT4_HOSTED_BUILD)
-            IFS_FS_PROFILE_HOSTED,
+            (IFS_FS_PROFILE_HOSTED | IFS_FS_PROFILE_FREESTANDING | IFS_FS_PROFILE_FIRMWARE),
 #else
             IFS_FS_PROFILE_FREESTANDING | IFS_FS_PROFILE_FIRMWARE,
 #endif

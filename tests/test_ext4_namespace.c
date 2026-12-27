@@ -84,9 +84,9 @@ int main(int argc,char **argv)
         CHECK(get_api!=NULL);
         api=get_api();
         CHECK(api && api->runtime_profiles==
-              (IFS_FS_PROFILE_FREESTANDING|IFS_FS_PROFILE_FIRMWARE));
+              (IFS_FS_PROFILE_HOSTED | IFS_FS_PROFILE_FREESTANDING | IFS_FS_PROFILE_FIRMWARE));
     } else {
-        CHECK(api->runtime_profiles==IFS_FS_PROFILE_HOSTED);
+        CHECK(api->runtime_profiles==(IFS_FS_PROFILE_HOSTED | IFS_FS_PROFILE_FREESTANDING | IFS_FS_PROFILE_FIRMWARE));
     }
     CHECK(ifs_fs_api_v2_valid(api,"ext4"));
     const IfsFsCoreOpsV2 *core=(const void *)ifs_fs_group_v2(api,IFS_FS_GROUP_CORE);
@@ -94,7 +94,7 @@ int main(int argc,char **argv)
     const IfsFsMetadataOpsV2 *metadata =
         (const void *)ifs_fs_group_v2(api, IFS_FS_GROUP_METADATA);
     const IfsFsDefragOpsV2 *defrag=(const void *)ifs_fs_group_v2(api,IFS_FS_GROUP_DEFRAG);
-    CHECK(firmware_library?!defrag:(defrag && defrag->header.capabilities==(IFS_FS_DEFRAG_MAP|
+    CHECK((defrag && defrag->header.capabilities==(IFS_FS_DEFRAG_MAP|
           IFS_FS_DEFRAG_PLAN|IFS_FS_DEFRAG_EXECUTE|IFS_FS_DEFRAG_VERIFY) &&
           defrag->map && defrag->plan && defrag->execute && defrag->verify && defrag->release_plan));
     CHECK(core && volume && core->stat && core->directory_entry && core->read);

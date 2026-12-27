@@ -147,7 +147,7 @@ static const IfsFsModuleApiV2 api = {
     .abi_version=IFS_FS_COMMON_ABI_V2,
     .structure_bytes=sizeof(IfsFsModuleApiV2),
     .format_id="ext4",
-    .runtime_profiles=IFS_FS_PROFILE_HOSTED,
+    .runtime_profiles=(IFS_FS_PROFILE_HOSTED | IFS_FS_PROFILE_FREESTANDING | IFS_FS_PROFILE_FIRMWARE),
     .group_mask=IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE)|
                 IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME),
     .query_group=query
