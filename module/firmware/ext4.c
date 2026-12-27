@@ -45,6 +45,7 @@ typedef struct {
 #if defined(IFS_EXT4_HOSTED_BUILD)
     struct ExtPlan *plan;
     int fault;
+    uint32_t replayed;
 #endif
 } Volume;
 
@@ -125,7 +126,15 @@ static int open_volume(Volume *v, const IfsFsHostRuntimeV2 *host)
     if (u16(sb + 56) != 0xef53 || !(u32(sb + 96) & ext4))
         return IFS_FS_NOT_FOUND;
     uint32_t flags = u32(sb + 96), ro = u32(sb + 100);
-    if ((flags & ~supported) || ifs_ext4_unsupported_ro_compat_features(ro) ||
+    uint32_t unchecked = flags & ~supported;
+#if defined(IFS_EXT4_HOSTED_BUILD)
+    /* Only a writable exclusive mount can validate the bounded JBD2
+     * relocation profile. Read-only users must not see pending metadata. */
+    if(flags==0x46u && !(host->capabilities&IFS_FS_HOST_READ_ONLY) &&
+       (host->capabilities&IFS_FS_HOST_EXCLUSIVE) &&
+       (host->capabilities&IFS_FS_HOST_DURABLE))unchecked=0;
+#endif
+    if (unchecked || ifs_ext4_unsupported_ro_compat_features(ro) ||
         (ro & (IFS_EXT4_FEATURE_RO_COMPAT_BIGALLOC | IFS_EXT4_FEATURE_RO_COMPAT_GDT_CSUM |
                IFS_EXT4_FEATURE_RO_COMPAT_ORPHAN_PRESENT)))
         return IFS_FS_UNSUPPORTED;
@@ -631,6 +640,7 @@ static int guarded_probe(const IfsFsHostRuntimeV2 *host, uint32_t *variant)
 
 #if defined(IFS_EXT4_HOSTED_BUILD)
 static int ext_validate(Volume *v);
+static int ej_replay(Volume *v);
 static void ext_release(Volume *v);
 #endif
 static int mount(const IfsFsHostRuntimeV2 *host, void **handle,
@@ -684,6 +694,11 @@ static int mount(const IfsFsHostRuntimeV2 *host, void **handle,
 #if defined(IFS_EXT4_HOSTED_BUILD)
     slot->volume.plan=NULL;
     slot->volume.fault=0;
+    slot->volume.replayed=0;
+    if(writing && slot->volume.incompat==0x46u && (rc=ej_replay(&slot->volume))){
+        slot->volume.host=NULL;
+        return rc;
+    }
     if(writing && (rc=ext_validate(&slot->volume))) {
         slot->volume.host=NULL;
         return rc;
@@ -1327,9 +1342,9 @@ static const IfsFsFormatProfileOpsV2 format_profile_group={
 static const IfsFsDefragOpsV2 defrag_ops={
     .header={IFS_FS_GROUP_ABI_V2,sizeof(defrag_ops),IFS_FS_GROUP_DEFRAG,0u,
              IFS_FS_DEFRAG_MAP|IFS_FS_DEFRAG_PLAN|IFS_FS_DEFRAG_EXECUTE|
-             IFS_FS_DEFRAG_VERIFY},
+             IFS_FS_DEFRAG_VERIFY|IFS_FS_DEFRAG_RECOVER},
     .map=guarded_map_file,.plan=ext_plan,.execute=ext_execute,
-    .verify=ext_verify,.release_plan=ext_release_plan
+    .verify=ext_verify,.recover=ext_recover,.release_plan=ext_release_plan
 };
 #endif
 static const IfsFsCoreOpsV2 core = {

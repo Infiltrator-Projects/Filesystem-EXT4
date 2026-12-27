@@ -193,7 +193,9 @@ int main(int argc,char **argv)
     h.capabilities|=IFS_FS_HOST_DURABLE;
     CHECK(core->mount(&h,&session,&info)==IFS_FS_OK && session);
     const IfsFsDefragOpsV2 *defrag=(const void *)ifs_fs_group_v2(api,IFS_FS_GROUP_DEFRAG);
-    CHECK(defrag);
+    CHECK(defrag && defrag->recover);
+    uint64_t replayed=1;
+    CHECK(defrag->recover(session,0,&replayed)==IFS_FS_OK&&!replayed);
     uint8_t values[4097],actual[4097];
     for(size_t i=0;i<sizeof(values);++i)values[i]=(uint8_t)(i*23u+5u);
     CHECK(core->create(session,"/Alpha",IFS_FS_ENTRY_FILE)==IFS_FS_OK);
@@ -214,11 +216,33 @@ int main(int argc,char **argv)
     CHECK(defrag->execute(session,plan,&moved)==IFS_FS_BUSY && !moved);
     CHECK(pwrite(m.fd,&original,1,mtime)==1);
     defrag->release_plan(session,plan);
+    /* Fail immediately after a complete relocation record becomes
+     * durable. An unrelated log target must be rejected without writes. */
+    if(getenv("IFS_TEST_JBD2")){
+        CHECK(defrag->plan(session,"/",0,&plan)==IFS_FS_OK);
+        m.fail_flush=m.flushes+3u;
+        CHECK(defrag->execute(session,plan,&moved)==IFS_FS_IO_ERROR);
+        defrag->release_plan(session,plan);
+        CHECK(core->unmount(session)==IFS_FS_IO_ERROR);
+        if(getenv("IFS_TEST_FOREIGN_REPLAY")){result=0;goto done;}
+        off_t tag=71*4096+15;
+        CHECK(pread(m.fd,&original,1,tag)==1);
+        changed=original^1u;
+        CHECK(pwrite(m.fd,&changed,1,tag)==1);
+        unsigned before=m.writes;
+        CHECK(core->mount(&h,&session,&info)!=IFS_FS_OK && !session && before==m.writes);
+        CHECK(pwrite(m.fd,&original,1,tag)==1);
+        CHECK(core->mount(&h,&session,&info)==IFS_FS_OK);
+        CHECK(defrag->recover(session,0,&replayed)==IFS_FS_OK && replayed==1);
+        CHECK(defrag->recover(session,0,&replayed)==IFS_FS_OK && !replayed);
+        CHECK(core->read(session,"/Alpha",0,actual,sizeof(actual))==IFS_FS_OK);
+        CHECK(!memcmp(actual,values,sizeof(values)));
+    }
     for(unsigned pass=0;pass<3u;++pass){
         CHECK(defrag->plan(session,"/",pass?10u:0u,&plan)==IFS_FS_OK && plan);
         CHECK(core->write(session,"/Alpha",9,values,1)==IFS_FS_BUSY);
         CHECK(defrag->execute(session,plan,&moved)==IFS_FS_OK);
-        CHECK(!pass?moved==sizeof(values):pass==1?moved>0u:moved==0u);
+        CHECK(!pass?moved==(getenv("IFS_TEST_JBD2")?0:sizeof(values)):pass==1?moved>0u:moved==0u);
         CHECK(defrag->verify(session,plan)==IFS_FS_OK);
         defrag->release_plan(session,plan);
         CHECK(defrag->execute(session,plan,&moved)==IFS_FS_INVALID);

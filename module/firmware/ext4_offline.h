@@ -97,13 +97,13 @@ static int ext_regular(Volume *v,ExtEdit *x,uint32_t number)
     return IFS_FS_OK;
 }
 
-static int ext_scan(Volume *v,ExtEdit *x)
+static int ext_scan(Volume *v,ExtEdit *x,const ExtEdit *redo,int replay)
 {
     uint8_t block[FMT_BLOCK];
     int rc=ifs_fs_host_read_bytes_v2(v->host,1024u,x->sb,sizeof(x->sb));
     if(rc)return rc;
     if(u16(x->sb+56)!=0xef53u || u32(x->sb+92)!=4u ||
-       u32(x->sb+96)!=0x42u || u32(x->sb+100)!=2u ||
+       u32(x->sb+96)!=(replay?0x46u:0x42u) || u32(x->sb+100)!=2u ||
        u32(x->sb+24)!=2u || u32(x->sb+28)!=2u ||
        u32(x->sb+32)!=FMT_BPG || u32(x->sb+40)!=FMT_IPG ||
        u16(x->sb+88)!=FMT_INODE_BYTES || u16(x->sb+206) ||
@@ -114,10 +114,31 @@ static int ext_scan(Volume *v,ExtEdit *x)
        (rc=ext_read(v,4,x->inodes,sizeof(x->inodes))) ||
        (rc=ext_read(v,FMT_META,x->dir,FMT_BLOCK)) ||
        (rc=ext_read(v,FMT_JSTART,block,FMT_BLOCK)))return rc;
+    if(redo){
+        /* Only placement fields of live regular files and per-group
+         * free counts may differ. Unknown or unrelated transactions fail
+         * before the first write, including valid foreign journal tags. */
+        for(unsigned g=0;g<128;g++){
+            const uint8_t *src=redo->groups+g*32u;
+            uint8_t *dst=x->groups+g*32u;
+            if(g<v->groups)memcpy(dst+12,src+12,2);
+            if(memcmp(dst,src,32))return IFS_FS_CORRUPT;
+        }
+        for(unsigned i=0;i<FMT_IPG;++i){
+            const uint8_t *src=redo->inodes[i];
+            uint8_t *dst=x->inodes[i];
+            if(!memcmp(dst,src,FMT_INODE_BYTES))continue;
+            if(i<10 || (u16(dst)&FILE_TYPE)!=FILE_REGULAR ||
+               u16(src+42)!=1u || memcmp(dst,src,42) ||
+               memcmp(dst+44,src+44,8) ||
+               memcmp(dst+100,src+100,FMT_INODE_BYTES-100u))return IFS_FS_CORRUPT;
+            memcpy(dst,src,FMT_INODE_BYTES);
+        }
+    }
     const uint8_t *journal=x->inodes[7],*root=x->inodes[1];
     if(u32(block)!=0x98393bc0u || u32(block+4)!=0x04000000u ||
        u32(block+12)!=0x00100000u || u32(block+16)!=0x00040000u ||
-       u32(block+20)!=0x01000000u || u32(block+28) || u32(block+32) ||
+       u32(block+20)!=0x01000000u || u32(block+28)!=(redo?0x01000000u:0u) || u32(block+32) ||
        u32(block+36) || u32(block+40) || u32(block+44) || memcmp(block+48,x->sb+104,16) ||
        u32(journal+4)!=FMT_JOURNAL*FMT_BLOCK || u32(journal+32) ||
        u32(journal+88)!=FMT_JIND || u32(journal+92) || u32(journal+96) ||
@@ -168,7 +189,8 @@ static int ext_scan(Volume *v,ExtEdit *x)
         uint8_t *d=x->groups+32u*g;
         if(u32(d)!=base+2u || u32(d+4)!=base+3u || u32(d+8)!=base+4u ||
            u16(d+18))return IFS_FS_UNSUPPORTED;
-        if((rc=ext_read(v,base+2u,block,FMT_BLOCK)))return rc;
+        if(redo)memcpy(block,redo->maps+g*FMT_BLOCK,FMT_BLOCK);
+        else if((rc=ext_read(v,base+2u,block,FMT_BLOCK)))return rc;
         if(memcmp(block,x->maps+g*FMT_BLOCK,FMT_BLOCK))return IFS_FS_CORRUPT;
         uint32_t free=FMT_BPG-ext_occupied(block,FMT_BLOCK);
         if(u16(d+12)!=free)return IFS_FS_CORRUPT;
@@ -184,7 +206,7 @@ static int ext_scan(Volume *v,ExtEdit *x)
         u32(x->sb+16)==v->groups*FMT_IPG-10u-x->count?IFS_FS_OK:IFS_FS_CORRUPT;
 }
 
-static int ext_load(Volume *v,ExtEdit **out)
+static int ext_load_mode(Volume *v,ExtEdit **out,const ExtEdit *redo,int replay)
 {
     *out=NULL;
     if(!v)return IFS_FS_INVALID;
@@ -193,16 +215,20 @@ static int ext_load(Volume *v,ExtEdit **out)
        v->blocks_per_group!=FMT_BPG || v->inodes_per_group!=FMT_IPG ||
        v->inode_bytes!=FMT_INODE_BYTES || v->desc_bytes!=32u || v->reserved_gdt ||
        !v->groups || v->groups>128u || v->compat!=4u ||
-       v->incompat!=0x42u || v->ro_compat!=2u)return IFS_FS_UNSUPPORTED;
+       v->incompat!=(replay?0x46u:0x42u) || v->ro_compat!=2u)return IFS_FS_UNSUPPORTED;
     const size_t n=sizeof(ExtEdit)+v->groups*FMT_BLOCK;
     ExtEdit *x=v->host->allocate(v->host->context,n);
     if(!x)return IFS_FS_NO_MEMORY;
     memset(x,0,n);
-    int rc=ext_scan(v,x);
+    int rc=ext_scan(v,x,redo,replay);
     if(rc)ext_drop(v,x);else *out=x;
     return rc;
 }
 
+static int ext_load(Volume *v,ExtEdit **out)
+{
+    return ext_load_mode(v,out,NULL,0);
+}
 static int ext_writable(const Volume *v)
 {
     if(!v)return IFS_FS_INVALID;
@@ -477,6 +503,8 @@ static int ext_match(const Volume *v,void *plan)
 {
     return v && v->plan && v->plan->token==(uintptr_t)plan;
 }
+#include "ext4_relocation_journal.h"
+
 static int ext_execute_impl(Volume *v,void *plan,uint64_t *moved)
 {
     if(!ext_match(v,plan) || v->plan->executed)return IFS_FS_INVALID;
@@ -499,7 +527,7 @@ static int ext_execute_impl(Volume *v,void *plan,uint64_t *moved)
         total+=u32(ino+4);
         ext_repoint(x,ino,f.first,f.blocks);
     }
-    if(total && (rc=ext_publish(v,x)))return rc;
+    if(total && (rc=ej_publish(v,x)))return rc;
     *moved=total;
     v->plan->executed=1;
     return IFS_FS_OK;
