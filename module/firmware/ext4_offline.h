@@ -409,8 +409,15 @@ done:
     ext_drop(v,x);return rc;
 }
 
+#include "ext4_sparse.h"
+
 static int ext_validate(Volume *v)
 {
+    if(v && v->checksum){
+        SparseEdit *edit=NULL;
+        int result=sp_load(v,&edit);
+        ext_drop(v,edit);return result;
+    }
     ExtEdit *x=NULL;
     int rc=ext_load(v,&x);
     if(x)ext_drop(v,x);
@@ -429,12 +436,19 @@ static int ext_check(void *h,uint32_t flags,uint64_t *errors)
 static int ext_create(void *h,const char *path,uint32_t kind)
 {
     if(!v2_enter_operation())return IFS_FS_BUSY;
-    return v2_leave_operation(ext_create_impl(mounted(h),path,kind));
+    Volume *v=mounted(h);
+    if(v && v->checksum)
+        return v2_leave_operation(kind==IFS_FS_ENTRY_FILE?
+            sp_change(v,path,NULL,IFS_FS_CORE_CREATE,0,NULL,0):IFS_FS_UNSUPPORTED);
+    return v2_leave_operation(ext_create_impl(v,path,kind));
 }
 static int ext_write(void *h,const char *path,uint64_t off,const void *buf,uint32_t n)
 {
     if(!v2_enter_operation())return IFS_FS_BUSY;
-    return v2_leave_operation(ext_write_impl(mounted(h),path,off,buf,n));
+    Volume *v=mounted(h);
+    return v2_leave_operation(v && v->checksum?
+        sp_change(v,path,NULL,IFS_FS_CORE_WRITE,off,buf,n):
+        ext_write_impl(v,path,off,buf,n));
 }
 
 static int ext_free_span(const Volume *v,const uint8_t *map,uint32_t first,uint32_t n)
@@ -646,7 +660,9 @@ done:
 static int edit_file(void *h,const char *path,const char *to,uint64_t size,unsigned op)
 {
     if(!v2_enter_operation())return IFS_FS_BUSY;
-    return v2_leave_operation(ext_edit(mounted(h),path,to,size,op));
+    Volume *v=mounted(h);
+    return v2_leave_operation(v && v->checksum?
+        sp_change(v,path,to,op,size,NULL,0):ext_edit(v,path,to,size,op));
 }
 
 static int remove_regular(void *h,const char *p)

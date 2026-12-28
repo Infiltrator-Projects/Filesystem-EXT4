@@ -1,5 +1,11 @@
 # Filesystem-EXT4
 
+## Checksummed Linux volumes
+
+The hosted driver can edit single-link regular files in a one-block root directory on a clean 4 KiB EXT4 volume with 64-byte group descriptors, flex groups, metadata checksums and a clean internal journal. The first group must contain the namespace, with at most four initialised direct extents per file. Other groups can hold the journal and backup metadata. The driver checks the first group's allocation against inode ownership and metadata locations before changing it. Replacement data needs contiguous free blocks in that group.
+
+The driver verifies data before publishing new block pointers. It marks the primary superblock unclean during metadata writes. An interrupted update requires a native filesystem check. Journal replay and relocation remain confined to the existing formatter profile. The firmware reader remains read-only.
+
 ## Mandatory original operating-system compatibility
 
 **Modern implementation; original filesystem behaviour; complete native compatibility.** This is a binding engineering requirement for this provider, not a claim that qualification is already complete.

@@ -83,6 +83,25 @@ jobs:
               "$RUNNER_TEMP/file-lifecycle" "$RUNNER_TEMP/$profile/System/Filesystems/EXT4.so" ext4 "$sector"
             done
           done
+      - uses: actions/checkout@v4
+        with:
+          repository: Infiltrator-Projects/BOOT
+          ref: c6cb32a05b18610af43f84dd8d33e53874f2e360
+          path: .boot
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Infiltrator-Projects/Libraries
+          ref: 75a99474380a886ca7e8e29205d7e46ebd9f01d0
+          path: .exchange-common
+          persist-credentials: false
+      - name: Exchange EXT4 media with Linux and BOOT and reject damaged sparse groups
+        run: |
+          set -euo pipefail
+          sha256sum "$RUNNER_TEMP/portable/System/Filesystems/EXT4.so"
+          for build in portable installed; do
+            bash tests/sparse-exchange.sh "$RUNNER_TEMP/$build/System/Filesystems/EXT4.so"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: native-filesystem-release
@@ -129,4 +148,4 @@ jobs:
           fi
           gh release create "$tag" dist/*.deb dist/*.run --target "$GITHUB_SHA" \
             --title "Independent filesystem native and portable installers $version" \
-            --notes "EXT4 $version: Common V2 read-only filesystem reader with extent and direct/indirect inode mapping, canonical root-directory STAT and safe output bounds. Portable DEB and native RUN install the source-owned EXT4.so and manual. This release does not alter or install a boot manager."
+            --notes "EXT4 $version: Common V2 provider with bounded offline file updates on clean checksummed Linux volumes and a read-only freestanding reader. Portable DEB and native RUN install the source-owned EXT4.so and manual. This release does not alter or install a boot manager."
