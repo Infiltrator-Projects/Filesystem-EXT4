@@ -49,3 +49,5 @@ The target installation is `/System/Filesystems/EXT4.so` and `/System/Resources/
 The original-format reference and historical migration notes describe different evidence from the current production provider. When descriptions disagree, the current exported descriptor, implementation, executable tests and exact-revision release evidence take precedence.
 
 The [engineering reference](docs/EXT4-TECHNICAL-REFERENCE.md) adds field-level format guidance. Previous EXT2 and EXT3 PDFs are retained under [historical documentation](docs/historical/README.md) and are not EXT4 package resources.
+
+The offline writer supports regular-file rename, truncate and removal within the supported update profile. Release qualification exercises these operations on both installed builds with 512-byte and 4096-byte logical sectors.

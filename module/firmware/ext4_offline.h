@@ -570,3 +570,88 @@ static void ext_release_plan(void *h,void *plan)
     if(ext_match(v,plan))ext_release(v);
     (void)v2_leave_operation(IFS_FS_OK);
 }
+
+/* Repack ordinary ext4 directory records; preserve the actual inode numbers. */
+static int ext_dir_edit(ExtEdit *x,uint32_t id,const char *to)
+{
+    uint8_t dir[FMT_BLOCK]={0};
+    uint32_t at=0,last=0;
+    size_t len=to?strlen(to+1):0;
+    for(uint32_t pos=0;pos<FMT_BLOCK;pos+=u16(x->dir+pos+4)){
+        const uint8_t *old=x->dir+pos;
+        int target=u32(old)==id;
+        if(target&&!to)continue;
+        if(!target&&to&&len==old[6]&&!memcmp(old+8,to+1,len))return IFS_FS_EXISTS;
+        uint32_t n=target?(uint32_t)len:old[6];
+        uint32_t bytes=(11u+n)&~3u;
+        if(bytes>FMT_BLOCK-at)return IFS_FS_NO_SPACE;
+        memcpy(dir+at,old,8);fmt16(dir+at+4,bytes);dir[at+6]=(uint8_t)n;
+        memcpy(dir+at+8,target?(const uint8_t *)to+1:old+8,n);
+        last=at;at+=bytes;
+    }
+    fmt16(dir+last+4,FMT_BLOCK-last);memcpy(x->dir,dir,FMT_BLOCK);
+    return IFS_FS_OK;
+}
+static int ext_edit(Volume *v,const char *path,const char *to,uint64_t size,unsigned op)
+{
+    int rc=ext_writable(v);if(rc)return rc;
+    if(v->plan)return IFS_FS_BUSY;
+    if(!path||*path!='/'||!path[1]||strchr(path+1,'/'))return IFS_FS_INVALID;
+    if(op==IFS_FS_CORE_RENAME&&(!to||*to!='/'||!to[1]||strlen(to+1)>255u||
+       strchr(to+1,'/')||!strcmp(to,"/.")||!strcmp(to,"/..")))return IFS_FS_INVALID;
+    ExtEdit *x=NULL;
+    if((rc=ext_load(v,&x)))return rc;
+    Inode file;Dirent entry;
+    if((rc=resolve(v,path,&file,&entry)))goto done;
+    if(file.type!=FILE_REGULAR||entry.number<11u||entry.number>FMT_IPG){
+        rc=IFS_FS_UNSUPPORTED;goto done;
+    }
+    uint8_t *ino=x->inodes[entry.number-1u];
+    uint32_t now=v->host->realtime_ns?(uint32_t)(v->host->realtime_ns(v->host->context)/1000000000u):0;
+    if(op==IFS_FS_CORE_TRUNCATE){
+        if(size>32768ull*FMT_BLOCK){rc=IFS_FS_NO_SPACE;goto done;}
+        if(size==file.bytes)goto done;
+        uint32_t count=(uint32_t)((size+FMT_BLOCK-1u)/FMT_BLOCK);
+        if(size>file.bytes){
+            uint32_t base=0;
+            if((rc=ext_run(v,x->maps,count,&base))||(rc=ext_mark(x->maps,base,count))||
+               (rc=ext_copy(v,entry.number,base,count,0,0,NULL,0)))goto done;
+            ext_repoint(x,ino,base,count);
+        }else{
+            uint32_t used=0,left=count;
+            for(uint32_t i=0;i<u16(ino+42);i++){
+                uint8_t *r=ino+52+12*i;uint32_t len=u16(r+4),keep=len<left?len:left;
+                ext_clear(x->maps,u32(r+8)+keep,len-keep);
+                if(keep){fmt16(r+4,keep);used++;left-=keep;}
+                else memset(r,0,12);
+            }
+            fmt16(ino+42,used);
+        }
+        fmt32(ino+4,(uint32_t)size);fmt32(ino+28,count*8u);
+        if(now){fmt32(ino+12,now);fmt32(ino+16,now);}
+    }else{
+        if((rc=ext_dir_edit(x,entry.number,to)))goto done;
+        if(now){fmt32(x->inodes[1]+12,now);fmt32(x->inodes[1]+16,now);fmt32(ino+12,now);}
+        if(op==IFS_FS_CORE_REMOVE){
+            for(uint32_t i=0;i<u16(ino+42);i++){
+                const uint8_t *r=ino+52+12*i;ext_clear(x->maps,u32(r+8),u16(r+4));
+            }
+            memset(ino,0,FMT_INODE_BYTES);ext_clear(x->imap,entry.number-1u,1u);x->count--;
+        }
+    }
+    rc=ext_publish(v,x);
+done:
+    ext_drop(v,x);return rc;
+}
+static int edit_file(void *h,const char *path,const char *to,uint64_t size,unsigned op)
+{
+    if(!v2_enter_operation())return IFS_FS_BUSY;
+    return v2_leave_operation(ext_edit(mounted(h),path,to,size,op));
+}
+
+static int remove_regular(void *h,const char *p)
+{return edit_file(h,p,NULL,0,IFS_FS_CORE_REMOVE);}
+static int rename_regular(void *h,const char *p,const char *to)
+{return edit_file(h,p,to,0,IFS_FS_CORE_RENAME);}
+static int truncate_regular(void *h,const char *p,uint64_t bytes)
+{return edit_file(h,p,NULL,bytes,IFS_FS_CORE_TRUNCATE);}

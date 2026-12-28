@@ -1352,13 +1352,15 @@ static const IfsFsCoreOpsV2 core = {
                IFS_FS_CORE_PROBE | IFS_FS_CORE_MOUNT | IFS_FS_CORE_STAT |
                IFS_FS_CORE_LIST | IFS_FS_CORE_READ
 #if defined(IFS_EXT4_HOSTED_BUILD)
-               | IFS_FS_CORE_WRITE | IFS_FS_CORE_CREATE
+               | IFS_FS_CORE_WRITE | IFS_FS_CORE_CREATE | IFS_FS_CORE_REMOVE
+               | IFS_FS_CORE_RENAME | IFS_FS_CORE_TRUNCATE
 #endif
     },
     .probe = guarded_probe, .mount = guarded_mount, .unmount = guarded_unmount, .stat = guarded_stat_path,
     .directory_entry = guarded_list, .read = guarded_read_file
 #if defined(IFS_EXT4_HOSTED_BUILD)
-    , .write=ext_write, .create=ext_create
+    , .write=ext_write, .create=ext_create,
+      .remove=remove_regular,.rename=rename_regular,.truncate=truncate_regular
 #endif
 };
 
