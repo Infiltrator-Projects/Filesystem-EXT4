@@ -19,7 +19,16 @@ common=$PWD/.exchange-common/include
 )
 bash .boot/tests/native/prepare.sh "$out" ext4
 for origin in provider native; do
-    bash .boot/tests/native/linux.sh "$out" ext4 "$origin"
+    if ! bash .boot/tests/native/linux.sh "$out" ext4 "$origin"; then
+        image="$out/media/$origin.img"
+        if [[ -f $image ]] && ! mountpoint -q "$out/media/mnt"; then
+            dumpe2fs "$image" 2>&1 | head -160 || true
+            for object in '<2>' '<7>' '<8>' '<11>' '<12>' /PROOF.BIN /KEEP.BIN; do
+                debugfs -R "stat $object" "$image" || true
+            done
+        fi
+        exit 1
+    fi
     rmdir "$out/media/mnt"
 done
 cd "$out/media"

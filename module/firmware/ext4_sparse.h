@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Offline updates on clean mke2fs media with checksummed 64-byte
  * descriptors. Restrict mutation to a verified first-group namespace.
- * Other groups may contain the journal, backup metadata and orphan file.
+ * Account for file extents, journal and backup metadata in all groups.
  * Never import a pending JBD2 transaction into this offline editor. */
 typedef struct {
-    uint8_t sb[1024],desc[FMT_BLOCK],bits[FMT_BLOCK],ibits[FMT_BLOCK];
-    uint8_t used[FMT_BLOCK],dir[FMT_BLOCK],original[FMT_BLOCK];
-    uint32_t root_block,table,imap,bmap,orphan,span;
+    uint8_t sb[1024],desc[FMT_BLOCK],ibits[FMT_BLOCK],dir[FMT_BLOCK];
+    uint8_t bits[64u*FMT_BLOCK],used[64u*FMT_BLOCK],original[64u*FMT_BLOCK];
+    uint32_t root_block,table,imap,orphan,span;
     uint8_t inodes[];
 } SparseEdit;
 
@@ -41,7 +41,7 @@ static int sp_extent_owners(const Volume *v,SparseEdit *x,uint32_t id)
     }
     const uint8_t *eh=object.map;
     if(object.flags!=EXTENTS_FLAG || u16(eh)!=EXTENT_MAGIC || u16(eh+6) ||
-       u16(eh+4)!=4u || u16(eh+2)>4u || u16(raw+128)<4u ||
+       u16(eh+4)!=4u || u16(eh+2)>4u || (u16(raw+128)<4u && id!=8u && id!=x->orphan) ||
        u32(raw+104) || u16(raw+118) || u16(raw+116) ||
        (object.type!=FILE_REGULAR && object.type!=FILE_DIRECTORY))
         return IFS_FS_UNSUPPORTED;
@@ -52,10 +52,7 @@ static int sp_extent_owners(const Volume *v,SparseEdit *x,uint32_t id)
         if(u16(entry+6) || !length || length>32768u || u32(entry)!=used ||
            !first || first>=v->blocks || length>v->blocks-first)
             return IFS_FS_UNSUPPORTED;
-        if(first<x->span){
-            if(length>x->span-first)return IFS_FS_UNSUPPORTED;
-            rc=ext_mark(x->used,first,length);if(rc)return rc;
-        }else if(id!=8u && id!=x->orphan)return IFS_FS_UNSUPPORTED;
+        rc=ext_mark(x->used,first,length);if(rc)return rc;
         used+=length;
     }
     if(object.bytes>(uint64_t)used*FMT_BLOCK ||
@@ -106,35 +103,45 @@ static int sp_scan(Volume *v,SparseEdit *x)
     }
     if(free_blocks!=u32(sb+12) || free_inodes!=u32(sb+16) ||
        (u16(d+18)&3u))return IFS_FS_CORRUPT;
-    x->table=u32(d+8);x->bmap=u32(d);x->imap=u32(d+4);
-    x->span=v->blocks<FMT_BPG?(uint32_t)v->blocks:FMT_BPG;
-    if(!x->table || x->table>=x->span || v->inodes_per_group/16u>x->span-x->table ||
-       x->bmap<2u+v->reserved_gdt || x->imap<2u+v->reserved_gdt ||
-       x->table<2u+v->reserved_gdt || x->bmap>=x->span || x->imap>=x->span)
-        return IFS_FS_CORRUPT;
-    if((rc=ext_read(v,x->bmap,x->bits,FMT_BLOCK)) ||
-       (rc=ext_read(v,x->imap,x->ibits,FMT_BLOCK)))return rc;
-    uint32_t group_bytes=v->inodes_per_group/8u;
-    if(crc32c(v->seed,x->bits,FMT_BLOCK)!=(u16(d+24)|((uint32_t)u16(d+56)<<16)) ||
-       crc32c(v->seed,x->ibits,group_bytes)!=(u16(d+26)|((uint32_t)u16(d+58)<<16)) ||
-       ext_occupied(x->bits,FMT_BLOCK)+u16(d+12)!=FMT_BPG ||
-       ext_occupied(x->ibits,group_bytes)+u16(d+14)!=v->inodes_per_group)
-        return IFS_FS_CORRUPT;
-    /* FLEX_BG places several groups' metadata inside group zero.
-     * A descriptor alias could otherwise redirect an inode write to
-     * another group's bitmap even when both checksums match. */
-    if(2u+v->reserved_gdt>x->span)return IFS_FS_CORRUPT;
-    if((rc=ext_mark(x->used,0,2u+v->reserved_gdt)))return rc;
+    x->table=u32(d+8);x->imap=u32(d+4);
+    x->span=(uint32_t)v->blocks;
+    const uint32_t group_bytes=v->inodes_per_group/8u;
+    /* Reserve primary and sparse backup copies before accounting for
+     * FLEX_BG maps and inode tables. Every physical range is unique. */
+    for(uint32_t group=0;group<v->groups;++group){
+        uint32_t base=group*FMT_BPG;
+        if(ifs_ext4_group_has_super_ex((v->ro_compat&1u)!=0u,0u,
+                                      v->backup_groups[0],v->backup_groups[1],group)){
+            uint32_t len=2u+v->reserved_gdt;
+            if(len>x->span-base||ext_mark(x->used,base,len))return IFS_FS_CORRUPT;
+        }
+    }
     for(uint32_t group=0;group<v->groups;++group){
         const uint8_t *g=d+group*64u;
         for(unsigned field=0;field<3u;++field){
             uint32_t start=u32(g+field*4u),n=field==2u?v->inodes_per_group/16u:1u;
-            if(start>=x->span)continue;
-            if(n>x->span-start || ext_mark(x->used,start,n))return IFS_FS_CORRUPT;
+            if(!start || start>=x->span || n>x->span-start || ext_mark(x->used,start,n))
+                return IFS_FS_CORRUPT;
         }
     }
-    rc=allocation_metadata(v,0,0,x->span,x->bits,x->used);if(rc)return rc;
-    if(x->span<FMT_BPG)ext_mark(x->used,x->span,FMT_BPG-x->span);
+    if((rc=ext_mark(x->used,x->span,(uint32_t)v->groups*FMT_BPG-x->span)))return rc;
+    if((rc=ext_read(v,x->imap,x->ibits,FMT_BLOCK)))return rc;
+    if(crc32c(v->seed,x->ibits,group_bytes)!=(u16(d+26)|((uint32_t)u16(d+58)<<16)) ||
+       ext_occupied(x->ibits,group_bytes)+u16(d+14)!=v->inodes_per_group)
+        return IFS_FS_CORRUPT;
+    for(uint32_t group=0;group<v->groups;++group){
+        const uint8_t *g=d+group*64u;
+        uint8_t *map=x->bits+group*FMT_BLOCK;
+        if(u16(g+18)&2u){
+            /* BLOCK_UNINIT has only fixed metadata. Never allocate here. */
+            memcpy(map,x->used+group*FMT_BLOCK,FMT_BLOCK);
+        }else{
+            if((rc=ext_read(v,u32(g),map,FMT_BLOCK)))return rc;
+            if(crc32c(v->seed,map,FMT_BLOCK)!=(u16(g+24)|((uint32_t)u16(g+56)<<16)))
+                return IFS_FS_CORRUPT;
+        }
+        if(ext_occupied(map,FMT_BLOCK)+u16(g+12)!=FMT_BPG)return IFS_FS_CORRUPT;
+    }
     rc=ext_read(v,x->table,x->inodes,v->inodes_per_group*FMT_INODE_BYTES);
     if(rc)return rc;
     for(uint32_t id=1;id<=v->inodes_per_group;++id){
@@ -148,8 +155,8 @@ static int sp_scan(Volume *v,SparseEdit *x)
         }
         rc=sp_extent_owners(v,x,id);if(rc)return rc;
     }
-    if(memcmp(x->bits,x->used,FMT_BLOCK))return IFS_FS_CORRUPT;
-    memcpy(x->original,x->bits,FMT_BLOCK);
+    if(memcmp(x->bits,x->used,v->groups*FMT_BLOCK))return IFS_FS_CORRUPT;
+    memcpy(x->original,x->bits,v->groups*FMT_BLOCK);
     unsigned dots=0;
     for(uint32_t at=0;at<FMT_BLOCK-12u;){
         const uint8_t *e=x->dir+at;
@@ -210,16 +217,28 @@ static int sp_publish(Volume *v,SparseEdit *x,uint32_t id)
 {
     uint8_t *d=x->desc;
     const uint32_t bytes=v->inodes_per_group/8u;
-    const uint32_t space=FMT_BPG-ext_occupied(x->bits,FMT_BLOCK);
     const uint32_t nodes=v->inodes_per_group-ext_occupied(x->ibits,bytes);
-    const uint32_t blocks=u32(x->sb+12)-u16(d+12)+space;
     const uint32_t free_nodes=u32(x->sb+16)-u16(d+14)+nodes;
-    fmt16(d+12,space);fmt16(d+14,nodes);
-    const uint32_t bsum=crc32c(v->seed,x->bits,FMT_BLOCK);
     const uint32_t isum=crc32c(v->seed,x->ibits,bytes);
-    fmt16(d+24,bsum);fmt16(d+56,bsum>>16);
-    fmt16(d+26,isum);fmt16(d+58,isum>>16);
-    fmt16(d+30,0);fmt16(d+30,crc32c(crc_number(v->seed,0),d,64u));
+    fmt16(d+14,nodes);fmt16(d+26,isum);fmt16(d+58,isum>>16);
+    uint32_t blocks=0;
+    uint8_t changed[64]={0};
+    for(uint32_t group=0;group<v->groups;++group){
+        uint8_t *g=d+group*64u;
+        uint8_t *map=x->bits+group*FMT_BLOCK,*original=x->original+group*FMT_BLOCK;
+        if(memcmp(original,map,FMT_BLOCK)){
+            if(u16(g+18)&2u)return IFS_FS_CORRUPT;
+            changed[group]=1;
+            fmt16(g+12,FMT_BPG-ext_occupied(map,FMT_BLOCK));
+            const uint32_t bsum=crc32c(v->seed,map,FMT_BLOCK);
+            fmt16(g+24,bsum);fmt16(g+56,bsum>>16);
+            for(uint32_t i=0;i<FMT_BLOCK;++i)original[i]|=map[i];
+        }
+        blocks+=u16(g+12);
+        if(!group||changed[group]){
+            fmt16(g+30,0);fmt16(g+30,crc32c(crc_number(v->seed,group),g,64u));
+        }
+    }
     if(ext_bit(x->ibits,id-1u))sp_inode_sum(v,x,id);
     sp_inode_sum(v,x,ROOT);
     fmt32(x->dir+FMT_BLOCK-4u,crc32c(sp_seed(v,ROOT,sp_inode(x,ROOT)),
@@ -230,17 +249,20 @@ static int sp_publish(Volume *v,SparseEdit *x,uint32_t id)
     if((rc=sp_super(v,x,0u)))return rc;
     /* Keep old and new blocks allocated until the new inode and
      * namespace are durable. Never expose a partial update as clean. */
-    for(uint32_t i=0;i<FMT_BLOCK;++i)x->original[i]|=x->bits[i];
+    for(uint32_t group=0;group<v->groups;++group)
+        if(changed[group] && (rc=ext_store(v,u32(d+64u*group),
+            x->original+group*FMT_BLOCK,FMT_BLOCK)))return rc;
     const uint32_t index=(id-1u)/16u;
-    if((rc=ext_store(v,x->bmap,x->original,FMT_BLOCK)) ||
-       (rc=ext_sync(v)) ||
+    if((rc=ext_sync(v)) ||
        (rc=ext_store(v,x->table,x->inodes,FMT_BLOCK)) ||
        (index && (rc=ext_store(v,x->table+index,x->inodes+index*FMT_BLOCK,FMT_BLOCK))) ||
        (rc=ext_sync(v)) ||
        (rc=ext_store(v,x->root_block,x->dir,FMT_BLOCK)) ||
-       (rc=ext_sync(v)) ||
-       (rc=ext_store(v,x->bmap,x->bits,FMT_BLOCK)) ||
-       (rc=ext_store(v,x->imap,x->ibits,FMT_BLOCK)) ||
+       (rc=ext_sync(v)))return rc;
+    for(uint32_t group=0;group<v->groups;++group)
+        if(changed[group] && (rc=ext_store(v,u32(d+64u*group),
+            x->bits+group*FMT_BLOCK,FMT_BLOCK)))return rc;
+    if((rc=ext_store(v,x->imap,x->ibits,FMT_BLOCK)) ||
        (rc=ext_store(v,1,x->desc,FMT_BLOCK)) || (rc=ext_sync(v)))return rc;
     fmt32(x->sb+12,blocks);fmt32(x->sb+16,free_nodes);
     if((rc=sp_super(v,x,1u)))return rc;
@@ -293,12 +315,15 @@ static void sp_discard(SparseEdit *x,const uint8_t *inode)
 static int sp_replace(Volume *v,SparseEdit *x,uint32_t id,uint64_t size,
                       uint64_t offset,const void *data,uint32_t len)
 {
-    if(size>(uint64_t)x->span*FMT_BLOCK)return IFS_FS_NO_SPACE;
+    if(size>(uint64_t)FMT_BPG*FMT_BLOCK)return IFS_FS_NO_SPACE;
     uint8_t *inode=sp_inode(x,id);
     uint32_t count=(uint32_t)((size+FMT_BLOCK-1u)/FMT_BLOCK),first=0;
     if(count){
         uint32_t run=0;
         for(uint32_t i=0;i<x->span;++i){
+            if(u16(x->desc+(i/FMT_BPG)*64u+18u)&2u){
+                run=0;i=(i/FMT_BPG+1u)*FMT_BPG-1u;continue;
+            }
             if(ext_bit(x->bits,i))run=0;
             else if(++run==count){first=i+1u-count;break;}
         }
