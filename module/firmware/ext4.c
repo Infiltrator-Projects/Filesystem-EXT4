@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Bounded EXT4 boot reader using only Common V2 host services. */
 #include <stdbool.h>
-#include <infiltratr/filesystem_partition_provider_v2.h>
+#include "filesystem_partition_provider_v2.h"
 #if defined(IFS_EXT4_HOSTED_BUILD)
 #include <string.h>
 #endif
