@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Bounded EXT4 boot reader using only Common V2 host services. */
 #include <stdbool.h>
+#include <infiltratr/filesystem_partition_provider_v2.h>
 #if defined(IFS_EXT4_HOSTED_BUILD)
 #include <string.h>
 #endif
@@ -1398,8 +1399,9 @@ static const IfsFsGroupHeaderV2 *query(uint32_t group, uint32_t lo, uint32_t hi)
 __attribute__((visibility("default")))
 const IfsFsModuleApiV2 *infiltrator_filesystem_api_v2(void)
 {
-    static const IfsFsModuleApiV2 api = {
-        .abi_version = IFS_FS_COMMON_ABI_V2, .structure_bytes = sizeof(api),
+    static const IfsPartitionModuleV2 api = {
+    {
+        .abi_version = IFS_FS_COMMON_ABI_V2, .structure_bytes = sizeof(IfsPartitionModuleV2),
         .format_id = "ext4",
         .runtime_profiles =
 #if defined(IFS_EXT4_HOSTED_BUILD)
@@ -1417,6 +1419,8 @@ const IfsFsModuleApiV2 *infiltrator_filesystem_api_v2(void)
 #endif
                       ,
         .query_group = query
-    };
-    return &api;
+    },
+    IFS_PARTITION_PROVIDER_V2
+};
+    return &api.base;
 }
