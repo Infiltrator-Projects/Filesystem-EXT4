@@ -39,9 +39,9 @@ jobs:
           trap 'rm -rf "$stage"' EXIT
           DESTDIR="$stage" cmake --install build
           test "$(find "$stage" ! -type d | wc -l)" -eq 2
-          test -f "$stage/System/Filesystems/EXT4.so"
-          test -f "$stage/System/Resources/Documentation/Filesystem-EXT4.pdf"
-          test "$(head -c 5 "$stage/System/Resources/Documentation/Filesystem-EXT4.pdf")" = '%PDF-'
-          test ! -e "$stage/System/Filesystems/EXT2.so"
-          test ! -e "$stage/System/Filesystems/EXT3.so"
+          test -f "$stage/System/Libraries/Filesystems/ext4.so"
+          test -f "$stage/System/Resources/Manuals/Filesystems/ext4.pdf"
+          test "$(head -c 5 "$stage/System/Resources/Manuals/Filesystems/ext4.pdf")" = '%PDF-'
+          test ! -e "$stage/System/Libraries/Filesystems/ext2.so"
+          test ! -e "$stage/System/Libraries/Filesystems/ext3.so"
     if: ${{ ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository) }}

@@ -123,9 +123,9 @@ foreach(kind IN ITEMS ext4)
  endif()
  # EXT4 owns only this format's module and documentation.
  if(kind STREQUAL "ext4")
-  install(TARGETS ext-${kind}-driver LIBRARY DESTINATION /System/Filesystems)
+  install(FILES "$<TARGET_FILE:ext-${kind}-driver>" DESTINATION /System/Libraries/Filesystems RENAME "ext4.so")
   install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/docs/EXT4.pdf"
-          DESTINATION /System/Resources/Documentation RENAME Filesystem-EXT4.pdf)
+          DESTINATION /System/Resources/Manuals/Filesystems RENAME "ext4.pdf")
  endif()
 endforeach()
 

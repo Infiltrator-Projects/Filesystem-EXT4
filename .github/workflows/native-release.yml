@@ -63,9 +63,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/installed"
           dpkg-deb -x "$deb_file" "$RUNNER_TEMP/installed"
           test "$(find "$RUNNER_TEMP/installed" -type f | wc -l)" = 2
-          test -s "$RUNNER_TEMP/installed/System/Filesystems/$FS_SO"
-          test -s "$RUNNER_TEMP/installed/System/Resources/Documentation/$FS_REPO.pdf"
-          readelf -Ws "$RUNNER_TEMP/installed/System/Filesystems/$FS_SO" | grep -F "$FS_ABI"
+          test -s "$RUNNER_TEMP/installed/System/Libraries/Filesystems/ext4.so"
+          test -s "$RUNNER_TEMP/installed/System/Resources/Manuals/Filesystems/ext4.pdf"
+          readelf -Ws "$RUNNER_TEMP/installed/System/Libraries/Filesystems/ext4.so" | grep -F "$FS_ABI"
       - uses: actions/checkout@v4
         with:
           repository: Infiltrator-Projects/Libraries
@@ -80,7 +80,7 @@ jobs:
           dpkg-deb -x dist/*.deb "$RUNNER_TEMP/portable"
           for profile in portable installed; do
             for sector in 512 4096; do
-              "$RUNNER_TEMP/file-lifecycle" "$RUNNER_TEMP/$profile/System/Filesystems/EXT4.so" ext4 "$sector"
+              "$RUNNER_TEMP/file-lifecycle" "$RUNNER_TEMP/$profile/System/Libraries/Filesystems/ext4.so" ext4 "$sector"
             done
           done
       - uses: actions/checkout@v4
@@ -98,9 +98,9 @@ jobs:
       - name: Exchange EXT4 media with Linux and BOOT and reject damaged sparse groups
         run: |
           set -euo pipefail
-          sha256sum "$RUNNER_TEMP/portable/System/Filesystems/EXT4.so"
+          sha256sum "$RUNNER_TEMP/portable/System/Libraries/Filesystems/ext4.so"
           for build in portable installed; do
-            bash tests/sparse-exchange.sh "$RUNNER_TEMP/$build/System/Filesystems/EXT4.so"
+            bash tests/sparse-exchange.sh "$RUNNER_TEMP/$build/System/Libraries/Filesystems/ext4.so"
           done
       - uses: actions/upload-artifact@v4
         with:
