@@ -1,5 +1,26 @@
 # Filesystem-EXT4
 
+## Offline engineering handbook
+
+The [EXT4 handbook](docs/EXT4.pdf) explores **Extent trees and feature negotiation**. Its 44 pages include a worked image, annotated source, field tables, I/O traces, recovery exercises and a linked index.
+
+The lab pins the provider source at [dbc42860c13f](https://github.com/Infiltrator-Projects/Filesystem-EXT4/tree/dbc42860c13fe9fd31ac0abed4d2f07db02d2f81). It exercises the stated geometry. The project’s qualification limits still apply.
+
+Save the original PDF and extract the attached `workshop.zip`. With the Linux development tools listed in the lab, run these commands from the checkout root using a fresh study directory.
+
+```sh
+mkdir study
+pdfdetach -save 1 -o study/workshop.zip docs/EXT4.pdf
+cd study
+unzip -q workshop.zip
+sh run.sh
+python3 construct.py empty
+python3 construct.py example
+cmp example.img specimen.img
+```
+
+The Python constructors use the recorded sector placements for this example. The separate compiled exercise calculates the layout through the formatter. Both work on new regular files without network access. See `START.txt` and `ORIGIN` in the attachment for prerequisites and source revisions.
+
 ## Checksummed Linux volumes
 
 The hosted driver can edit single-link regular files in a one-block root directory on a clean 4 KiB EXT4 volume with 64-byte group descriptors, flex groups, metadata checksums and a clean internal journal. The first group must contain the namespace, with at most four initialised direct extents per file. Data extents can lie in any initialised block group. The driver checks all block maps against inode ownership, journal blocks, inode tables and sparse backup metadata. Replacement data needs contiguous free blocks in initialised groups.
@@ -48,7 +69,7 @@ The target installation is `/System/Filesystems/EXT4.so` and `/System/Resources/
 - [Production provider implementation](module/firmware/ext4.c)
 - [Native design](native/filesystems/ext4/DESIGN.md)
 - [Migration and source history](MIGRATION_STATUS.md)
-- [Original-format reference source](docs/EXT4.pdfstreams) and [PDF](docs/EXT4.pdf)
+- [Earlier compact edition drawing source](docs/EXT4.pdfstreams) and [PDF](docs/EXT4.pdf)
 - [Project philosophy](docs/PHILOSOPHY.md)
 - [Common ABI](https://github.com/Infiltrator-Projects/Libraries)
 
