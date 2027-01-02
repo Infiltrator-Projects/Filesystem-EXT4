@@ -1348,21 +1348,41 @@ static const IfsFsDefragOpsV2 defrag_ops={
     .verify=ext_verify,.recover=ext_recover,.release_plan=ext_release_plan
 };
 #endif
-static const IfsFsCoreOpsV2 core = {
-    .header = {IFS_FS_GROUP_ABI_V2, sizeof(core), IFS_FS_GROUP_CORE, 0,
-               IFS_FS_CORE_PROBE | IFS_FS_CORE_MOUNT | IFS_FS_CORE_STAT |
-               IFS_FS_CORE_LIST | IFS_FS_CORE_READ
+#include "filesystem_identity_v2.h"
+
+static int identify_format_v2(const IfsFsHostRuntimeV2 *h)
+{
+    uint8_t b[104];
+    int rc = ifs_id_read(h, 1024u, b, sizeof b);
+    if (rc) return rc;
+    if (ifs_id_le16(b+56) != 0xef53u) return IFS_FS_NOT_FOUND;
+    const uint32_t compat = ifs_id_le32(b+92);
+    const uint32_t incompat = ifs_id_le32(b+96), ro = ifs_id_le32(b+100);
+    /* Extents, 64-bit descriptors, flex groups, checksum seed and the
+     * other ext4-only features distinguish the shared ext superblock.
+     * NEEDS_RECOVERY is a state bit, never a format discriminator. */
+    const int modern = (incompat & 0x3f7c0u) || (ro & 0x1b778u) || (compat & 0x1e00u);
+    return modern ? IFS_FS_OK : IFS_FS_NOT_FOUND;
+}
+
+static const IfsFsIdentityCoreV2 core = {
+    {
+        .header = {IFS_FS_GROUP_ABI_V2, sizeof(core), IFS_FS_GROUP_CORE, 0,
+                   IFS_FS_CORE_PROBE | IFS_FS_CORE_MOUNT | IFS_FS_CORE_STAT |
+                   IFS_FS_CORE_LIST | IFS_FS_CORE_READ
 #if defined(IFS_EXT4_HOSTED_BUILD)
-               | IFS_FS_CORE_WRITE | IFS_FS_CORE_CREATE | IFS_FS_CORE_REMOVE
-               | IFS_FS_CORE_RENAME | IFS_FS_CORE_TRUNCATE
+                   | IFS_FS_CORE_WRITE | IFS_FS_CORE_CREATE | IFS_FS_CORE_REMOVE
+                   | IFS_FS_CORE_RENAME | IFS_FS_CORE_TRUNCATE
+#endif
+        },
+        .probe = guarded_probe, .mount = guarded_mount, .unmount = guarded_unmount, .stat = guarded_stat_path,
+        .directory_entry = guarded_list, .read = guarded_read_file
+#if defined(IFS_EXT4_HOSTED_BUILD)
+        , .write=ext_write, .create=ext_create,
+          .remove=remove_regular,.rename=rename_regular,.truncate=truncate_regular
 #endif
     },
-    .probe = guarded_probe, .mount = guarded_mount, .unmount = guarded_unmount, .stat = guarded_stat_path,
-    .directory_entry = guarded_list, .read = guarded_read_file
-#if defined(IFS_EXT4_HOSTED_BUILD)
-    , .write=ext_write, .create=ext_create,
-      .remove=remove_regular,.rename=rename_regular,.truncate=truncate_regular
-#endif
+    IFS_FS_IDENTITY_TAG_V2, identify_format_v2
 };
 
 static const IfsFsVolumeOpsV2 ops = {
@@ -1383,7 +1403,7 @@ static const IfsFsGroupHeaderV2 *query(uint32_t group, uint32_t lo, uint32_t hi)
     if (lo > IFS_FS_GROUP_ABI_V2 || hi < IFS_FS_GROUP_ABI_V2)
         return NULL;
     if (group == IFS_FS_GROUP_CORE)
-        return &core.header;
+        return &core.base.header;
     if (group == IFS_FS_GROUP_VOLUME)
         return &ops.header;
     if (group == IFS_FS_GROUP_METADATA)
